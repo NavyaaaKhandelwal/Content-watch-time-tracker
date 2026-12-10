@@ -1,0 +1,132 @@
+package com.example.contentwatchtimetracker
+
+import android.content.Intent
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.example.contentwatchtimetracker.ui.theme.ContentWatchTimeTrackerTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+
+    private var permissionGranted by mutableStateOf(false)
+    private var refreshTick by mutableIntStateOf(0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            ContentWatchTimeTrackerTheme {
+                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+                    Box(Modifier.padding(innerPadding)) {
+                        if (permissionGranted) {
+                            TodayScreen(refreshTick)
+                        } else {
+                            PermissionScreen {
+                                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        permissionGranted = UsageRepository.hasUsagePermission(this)
+        refreshTick++
+    }
+}
+
+@Composable
+fun PermissionScreen(onGrant: () -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text("Usage Access needed", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "To show how long you spend in each app, this app needs Usage Access. " +
+                    "It only reads app usage time, and everything stays on your phone."
+        )
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onGrant) { Text("Grant permission") }
+    }
+}
+
+@Composable
+fun TodayScreen(refreshTick: Int) {
+    val context = LocalContext.current
+    val apps by produceState(initialValue = emptyList<AppUsage>(), refreshTick) {
+        value = withContext(Dispatchers.Default) { UsageRepository.getTodayUsage(context) }
+    }
+    val total = apps.sumOf { it.timeMs }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        Text("Today", style = MaterialTheme.typography.headlineMedium)
+        Spacer(Modifier.height(12.dp))
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Total screen time")
+                Text(formatDuration(total), style = MaterialTheme.typography.displaySmall)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        if (apps.isEmpty()) {
+            Text("No usage data yet. Open a few apps, then come back.")
+        } else {
+            LazyColumn {
+                items(apps, key = { it.packageName }) { app ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            bitmap = app.icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(app.appName, modifier = Modifier.weight(1f))
+                        Text(formatDuration(app.timeMs))
+                    }
+                }
+            }
+        }
+    }
+}
