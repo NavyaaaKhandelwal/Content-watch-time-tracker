@@ -57,7 +57,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ContentWatchTimeTrackerTheme {
-                val tabs = listOf("Today", "Week", "Month")
+                val tabs = listOf("Today", "Week", "Month", "Settings")
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     bottomBar = {
@@ -84,7 +84,8 @@ class MainActivity : ComponentActivity() {
                             when (selectedTab) {
                                 0 -> TodayScreen(refreshTick)
                                 1 -> ReportScreen("This week", 7, refreshTick)
-                                else -> ReportScreen("This month", 30, refreshTick)
+                                2 -> ReportScreen("This month", 30, refreshTick)
+                                else -> SettingsScreen(refreshTick)
                             }
                         }
                     }

@@ -24,6 +24,10 @@ class SwipeStore private constructor(context: Context) :
         writableDatabase.insert("swipes", null, values)
     }
 
+    fun clear() {
+        writableDatabase.delete("swipes", null, null)
+    }
+
     fun between(start: Long, end: Long): List<Pair<String, Long>> {
         val result = ArrayList<Pair<String, Long>>()
         readableDatabase.query(
