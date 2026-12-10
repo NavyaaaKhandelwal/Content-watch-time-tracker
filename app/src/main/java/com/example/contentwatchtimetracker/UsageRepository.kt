@@ -1,6 +1,7 @@
 package com.example.contentwatchtimetracker
 
 import android.app.AppOpsManager
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Process
@@ -28,6 +29,12 @@ data class Report(
     val days: List<DayTotal>,
     val topApps: List<AppUsage>,
     val categories: List<Pair<String, Long>>
+)
+
+private class DayUsage(
+    val perDay: LongArray,
+    val perApp: Map<String, Long>,
+    val bounds: LongArray
 )
 
 object UsageRepository {
@@ -70,62 +77,104 @@ object UsageRepository {
         }.timeInMillis
     }
 
-    fun getUsage(context: Context, start: Long, end: Long): List<AppUsage> {
+    private fun toAppUsage(context: Context, packageName: String, timeMs: Long): AppUsage? {
+        return try {
+            val pm = context.packageManager
+            val info = pm.getApplicationInfo(packageName, 0)
+            AppUsage(
+                packageName,
+                pm.getApplicationLabel(info).toString(),
+                timeMs,
+                pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap(),
+                categoryOf(packageName)
+            )
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // Event type numbers: 1 = app came to foreground, 2 = app went to background,
+    // 16 = screen turned off, 26 = device shutdown
+    private fun computeUsage(context: Context, days: Int): DayUsage {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val pm = context.packageManager
+        val now = System.currentTimeMillis()
+        val bounds = LongArray(days + 1) { i -> startOfDay(days - 1 - i) }
+        val perDay = LongArray(days)
+        val perApp = HashMap<String, Long>()
+        val launchable = HashMap<String, Boolean>()
 
-        return usm.queryAndAggregateUsageStats(start, end).values
-            .filter { it.totalTimeInForeground > 0 && pm.getLaunchIntentForPackage(it.packageName) != null }
-            .mapNotNull { s ->
-                try {
-                    val info = pm.getApplicationInfo(s.packageName, 0)
-                    AppUsage(
-                        s.packageName,
-                        pm.getApplicationLabel(info).toString(),
-                        s.totalTimeInForeground,
-                        pm.getApplicationIcon(info).toBitmap(96, 96).asImageBitmap(),
-                        categoryOf(s.packageName)
-                    )
-                } catch (e: Exception) {
-                    null
+        fun isLaunchable(pkg: String): Boolean =
+            launchable.getOrPut(pkg) { pm.getLaunchIntentForPackage(pkg) != null }
+
+        fun addInterval(pkg: String, s: Long, e: Long) {
+            if (e <= s || !isLaunchable(pkg)) return
+            perApp[pkg] = (perApp[pkg] ?: 0L) + (e - s)
+            for (i in 0 until days) {
+                val a = maxOf(s, bounds[i])
+                val b = minOf(e, bounds[i + 1])
+                if (b > a) perDay[i] += b - a
+            }
+        }
+
+        val events = usm.queryEvents(bounds[0], now)
+        val ev = UsageEvents.Event()
+        val starts = HashMap<String, Long>()
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            val pkg = ev.packageName ?: continue
+            when (ev.eventType) {
+                1 -> if (!starts.containsKey(pkg)) starts[pkg] = ev.timeStamp
+                2 -> starts.remove(pkg)?.let { addInterval(pkg, it, ev.timeStamp) }
+                16, 26 -> {
+                    starts.forEach { (p, s) -> addInterval(p, s, ev.timeStamp) }
+                    starts.clear()
                 }
             }
-            .sortedByDescending { it.timeMs }
+        }
+        starts.forEach { (p, s) -> addInterval(p, s, now) }
+
+        return DayUsage(perDay, perApp, bounds)
     }
 
     fun getTodayUsage(context: Context): List<AppUsage> {
-        return getUsage(context, startOfDay(0), System.currentTimeMillis())
-    }
-
-    private fun totalBetween(context: Context, start: Long, end: Long): Long {
-        val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-        val pm = context.packageManager
-        return usm.queryAndAggregateUsageStats(start, end).values
-            .filter { it.totalTimeInForeground > 0 && pm.getLaunchIntentForPackage(it.packageName) != null }
-            .sumOf { it.totalTimeInForeground }
+        val usage = computeUsage(context, 1)
+        return usage.perApp.entries
+            .sortedByDescending { it.value }
+            .mapNotNull { toAppUsage(context, it.key, it.value) }
     }
 
     fun getReport(context: Context, days: Int): Report {
-        val now = System.currentTimeMillis()
-        val labelFormat = SimpleDateFormat(if (days <= 7) "EEE" else "d", Locale.getDefault())
+        val usage = computeUsage(context, days)
+        val fmt = SimpleDateFormat(if (days <= 7) "EEE" else "d", Locale.getDefault())
 
-        val dayTotals = (days - 1 downTo 0).map { ago ->
-            val start = startOfDay(ago)
-            val end = if (ago == 0) now else startOfDay(ago - 1)
-            DayTotal(labelFormat.format(Date(start)), totalBetween(context, start, end))
+        val dayTotals = (0 until days).map { i ->
+            val show = days <= 7 || i % 5 == 0 || i == days - 1
+            DayTotal(
+                if (show) fmt.format(Date(usage.bounds[i])) else "",
+                usage.perDay[i]
+            )
         }
 
-        val apps = getUsage(context, startOfDay(days - 1), now)
-        val categories = apps.groupBy { it.category }
-            .map { it.key to it.value.sumOf { app -> app.timeMs } }
+        val categories = usage.perApp.entries
+            .groupBy { categoryOf(it.key) }
+            .map { entry -> entry.key to entry.value.sumOf { it.value } }
             .sortedByDescending { it.second }
 
-        val total = dayTotals.sumOf { it.timeMs }
+        val topApps = usage.perApp.entries
+            .sortedByDescending { it.value }
+            .take(5)
+            .mapNotNull { toAppUsage(context, it.key, it.value) }
+
+        val total = usage.perDay.sum()
+        val daysWithData = usage.perDay.count { it > 0 }.coerceAtLeast(1)
+
         return Report(
             totalMs = total,
-            avgPerDayMs = total / days,
+            avgPerDayMs = total / daysWithData,
             days = dayTotals,
-            topApps = apps.take(5),
+            topApps = topApps,
             categories = categories
         )
     }
