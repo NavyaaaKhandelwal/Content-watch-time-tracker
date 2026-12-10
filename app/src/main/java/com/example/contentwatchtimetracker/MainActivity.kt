@@ -1,5 +1,6 @@
 package com.example.contentwatchtimetracker
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
@@ -35,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +100,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+fun isSwipeServiceEnabled(context: Context): Boolean {
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    return enabled.contains(context.packageName) && enabled.contains("SwipeAccessibilityService")
+}
+
 @Composable
 fun PermissionScreen(onGrant: () -> Unit) {
     Column(
@@ -113,6 +123,32 @@ fun PermissionScreen(onGrant: () -> Unit) {
         )
         Spacer(Modifier.height(24.dp))
         Button(onClick = onGrant) { Text("Grant permission") }
+    }
+}
+
+@Composable
+fun SwipeCard(stats: SwipeStats, serviceOn: Boolean, onEnable: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Text("Reels and Shorts")
+            if (!serviceOn) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Swipe counting is off. It only watches scrolls in Instagram and YouTube, " +
+                            "and reads no content.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = onEnable) { Text("Turn on swipe counting") }
+            } else {
+                Text("${stats.count} items watched", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    if (stats.avgWatchMs > 0) "Average watch length: ${formatSeconds(stats.avgWatchMs)}"
+                    else "Average watch length: not enough data yet"
+                )
+                stats.perApp.forEach { Text("${it.first}: ${it.second}") }
+            }
+        }
     }
 }
 
@@ -142,6 +178,12 @@ fun TodayScreen(refreshTick: Int) {
     val apps by produceState(initialValue = emptyList<AppUsage>(), refreshTick) {
         value = withContext(Dispatchers.Default) { UsageRepository.getTodayUsage(context) }
     }
+    val swipes by produceState(initialValue = SwipeStats(0, 0L, emptyList()), refreshTick) {
+        value = withContext(Dispatchers.Default) {
+            computeSwipeStats(context, dayStart(0), System.currentTimeMillis())
+        }
+    }
+    val serviceOn = remember(refreshTick) { isSwipeServiceEnabled(context) }
     val total = apps.sumOf { it.timeMs }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -152,6 +194,10 @@ fun TodayScreen(refreshTick: Int) {
                 Text("Total screen time")
                 Text(formatDuration(total), style = MaterialTheme.typography.displaySmall)
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        SwipeCard(swipes, serviceOn) {
+            context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         Spacer(Modifier.height(16.dp))
         if (apps.isEmpty()) {
@@ -197,6 +243,12 @@ fun ReportScreen(title: String, days: Int, refreshTick: Int) {
     val report by produceState<Report?>(initialValue = null, refreshTick, days) {
         value = withContext(Dispatchers.Default) { UsageRepository.getReport(context, days) }
     }
+    val swipes by produceState(initialValue = SwipeStats(0, 0L, emptyList()), refreshTick, days) {
+        value = withContext(Dispatchers.Default) {
+            computeSwipeStats(context, dayStart(days - 1), System.currentTimeMillis())
+        }
+    }
+    val serviceOn = remember(refreshTick) { isSwipeServiceEnabled(context) }
     val r = report
 
     if (r == null) {
@@ -221,6 +273,10 @@ fun ReportScreen(title: String, days: Int, refreshTick: Int) {
                             Text(formatDuration(r.avgPerDayMs), style = MaterialTheme.typography.headlineSmall)
                         }
                     }
+                }
+                Spacer(Modifier.height(12.dp))
+                SwipeCard(swipes, serviceOn) {
+                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
                 Spacer(Modifier.height(16.dp))
                 Text("Daily screen time", style = MaterialTheme.typography.titleMedium)
