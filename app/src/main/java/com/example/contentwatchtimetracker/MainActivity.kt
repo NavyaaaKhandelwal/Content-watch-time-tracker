@@ -7,11 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,9 +22,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,19 +48,41 @@ class MainActivity : ComponentActivity() {
 
     private var permissionGranted by mutableStateOf(false)
     private var refreshTick by mutableIntStateOf(0)
+    private var selectedTab by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             ContentWatchTimeTrackerTheme {
-                Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    Box(Modifier.padding(innerPadding)) {
+                val tabs = listOf("Today", "Week", "Month")
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    bottomBar = {
                         if (permissionGranted) {
-                            TodayScreen(refreshTick)
-                        } else {
+                            NavigationBar {
+                                tabs.forEachIndexed { index, name ->
+                                    NavigationBarItem(
+                                        selected = selectedTab == index,
+                                        onClick = { selectedTab = index },
+                                        icon = {},
+                                        label = { Text(name) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    Box(Modifier.padding(innerPadding)) {
+                        if (!permissionGranted) {
                             PermissionScreen {
                                 startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            }
+                        } else {
+                            when (selectedTab) {
+                                0 -> TodayScreen(refreshTick)
+                                1 -> ReportScreen("This week", 7, refreshTick)
+                                else -> ReportScreen("This month", 30, refreshTick)
                             }
                         }
                     }
@@ -90,6 +117,26 @@ fun PermissionScreen(onGrant: () -> Unit) {
 }
 
 @Composable
+fun AppRow(app: AppUsage) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Image(
+            bitmap = app.icon,
+            contentDescription = null,
+            modifier = Modifier.size(40.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(app.appName)
+            Text(app.category, style = MaterialTheme.typography.labelSmall)
+        }
+        Text(formatDuration(app.timeMs))
+    }
+}
+
+@Composable
 fun TodayScreen(refreshTick: Int) {
     val context = LocalContext.current
     val apps by produceState(initialValue = emptyList<AppUsage>(), refreshTick) {
@@ -111,22 +158,88 @@ fun TodayScreen(refreshTick: Int) {
             Text("No usage data yet. Open a few apps, then come back.")
         } else {
             LazyColumn {
-                items(apps, key = { it.packageName }) { app ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Image(
-                            bitmap = app.icon,
-                            contentDescription = null,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(app.appName, modifier = Modifier.weight(1f))
-                        Text(formatDuration(app.timeMs))
+                items(apps, key = { it.packageName }) { app -> AppRow(app) }
+            }
+        }
+    }
+}
+
+@Composable
+fun BarChart(data: List<DayTotal>) {
+    val max = (data.maxOfOrNull { it.timeMs } ?: 0L).coerceAtLeast(1L)
+    val barColor = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier.fillMaxWidth().height(150.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        data.forEach { d ->
+            val fraction = d.timeMs.toFloat() / max.toFloat()
+            Column(
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Bottom
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height((110f * fraction).dp)
+                        .background(barColor, RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                )
+                Text(d.label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
+}
+
+@Composable
+fun ReportScreen(title: String, days: Int, refreshTick: Int) {
+    val context = LocalContext.current
+    val report by produceState<Report?>(initialValue = null, refreshTick, days) {
+        value = withContext(Dispatchers.Default) { UsageRepository.getReport(context, days) }
+    }
+    val r = report
+
+    if (r == null) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("Loading...")
+        }
+    } else {
+        LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
+            item {
+                Text(title, style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Card(Modifier.weight(1f)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Total")
+                            Text(formatDuration(r.totalMs), style = MaterialTheme.typography.headlineSmall)
+                        }
+                    }
+                    Card(Modifier.weight(1f)) {
+                        Column(Modifier.padding(16.dp)) {
+                            Text("Average per day")
+                            Text(formatDuration(r.avgPerDayMs), style = MaterialTheme.typography.headlineSmall)
+                        }
                     }
                 }
+                Spacer(Modifier.height(16.dp))
+                Text("Daily screen time", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(8.dp))
+                BarChart(r.days)
+                Spacer(Modifier.height(16.dp))
+                Text("By category", style = MaterialTheme.typography.titleMedium)
             }
+            items(r.categories) { cat ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(cat.first, modifier = Modifier.weight(1f))
+                    Text(formatDuration(cat.second))
+                }
+            }
+            item {
+                Spacer(Modifier.height(16.dp))
+                Text("Top apps", style = MaterialTheme.typography.titleMedium)
+            }
+            items(r.topApps, key = { it.packageName }) { app -> AppRow(app) }
         }
     }
 }
