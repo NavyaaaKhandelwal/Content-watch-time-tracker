@@ -1,44 +1,62 @@
 package com.example.contentwatchtimetracker
 
-import android.content.ContentValues
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Insert
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import java.util.Calendar
 
-class SwipeStore private constructor(context: Context) :
-    SQLiteOpenHelper(context, "swipes.db", null, 1) {
+@Entity(tableName = "room_swipes")
+data class SwipeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val pkg: String,
+    val ts: Long
+)
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE swipes (id INTEGER PRIMARY KEY AUTOINCREMENT, pkg TEXT NOT NULL, ts INTEGER NOT NULL)")
-        db.execSQL("CREATE INDEX idx_swipes_ts ON swipes(ts)")
-    }
+@Dao
+interface SwipeDao {
+    @Insert
+    fun insert(swipe: SwipeEntity)
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    @Query("SELECT * FROM room_swipes WHERE ts >= :start AND ts < :end ORDER BY ts ASC")
+    fun between(start: Long, end: Long): List<SwipeEntity>
+
+    @Query("DELETE FROM room_swipes")
+    fun clearAll()
+}
+
+@Database(entities = [SwipeEntity::class], version = 1, exportSchema = false)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun swipeDao(): SwipeDao
+}
+
+class SwipeStore private constructor(context: Context) {
+
+    private val dao = Room.databaseBuilder(
+        context.applicationContext,
+        AppDatabase::class.java,
+        "watchtime.db"
+    ).build().swipeDao()
+
+    private val scope = CoroutineScope(Dispatchers.IO)
 
     fun insert(pkg: String, ts: Long) {
-        val values = ContentValues().apply {
-            put("pkg", pkg)
-            put("ts", ts)
-        }
-        writableDatabase.insert("swipes", null, values)
+        scope.launch { dao.insert(SwipeEntity(pkg = pkg, ts = ts)) }
     }
+
+    fun between(start: Long, end: Long): List<Pair<String, Long>> =
+        dao.between(start, end).map { it.pkg to it.ts }
 
     fun clear() {
-        writableDatabase.delete("swipes", null, null)
-    }
-
-    fun between(start: Long, end: Long): List<Pair<String, Long>> {
-        val result = ArrayList<Pair<String, Long>>()
-        readableDatabase.query(
-            "swipes", arrayOf("pkg", "ts"), "ts >= ? AND ts < ?",
-            arrayOf(start.toString(), end.toString()), null, null, "ts ASC"
-        ).use { c ->
-            while (c.moveToNext()) {
-                result.add(c.getString(0) to c.getLong(1))
-            }
-        }
-        return result
+        scope.launch { dao.clearAll() }
     }
 
     companion object {
